@@ -1,0 +1,330 @@
+#include <Adafruit_GFX.h>
+#include <MCUFRIEND_kbv.h>
+#include <TouchScreen.h>
+
+MCUFRIEND_kbv tft;
+
+const uint8_t XP = 8, XM = A2, YP = A3, YM = 9;
+TouchScreen ts = TouchScreen(XP, YP, XM, YM, 300);
+
+#define TS_MINX 160
+#define TS_MAXX 835
+#define TS_MINY 140
+#define TS_MAXY 905
+
+#define BLACK   0x0000
+#define NAVY    0x000F
+#define BLUE    0x001F
+#define CYAN    0x07FF
+#define GREEN   0x07E0
+#define DARKGRN 0x03E0
+#define RED     0xF800
+#define MAGENTA 0xF81F
+#define PURPLE  0x780F
+#define YELLOW  0xFFE0
+#define WHITE   0xFFFF
+#define GRAY    0x4208
+
+// 0=Home, 1=Snake, 2=Sketch, 3=Calc, 4=Matrix
+uint8_t currentApp = 0;
+char txtBuf[16];
+unsigned long lastTick = 0;
+
+// --- SNAKE ---
+uint8_t snakeX[64], snakeY[64];
+uint8_t snakeLen = 4, snakeDir = 1, foodX = 12, foodY = 15;
+uint16_t snakeScore = 0;
+bool snakeOver = false;
+
+// --- SKETCH ---
+uint16_t brushColor = CYAN;
+const uint16_t swatchCols[5] = {CYAN, GREEN, YELLOW, WHITE, RED};
+
+// --- CALC ---
+char calcDisp[12] = "0";
+long calcFirst = 0;
+char calcOp = 0;
+bool calcNew = true;
+
+// --- MATRIX ---
+uint8_t dropY[24];
+
+bool getCleanTouch(int &outX, int &outY) {
+  int xs[3], ys[3];
+  for (uint8_t i = 0; i < 3; i++) {
+    pinMode(XM, INPUT);
+    pinMode(YP, INPUT);
+    TSPoint p = ts.getPoint();
+    pinMode(YP, OUTPUT);
+    pinMode(XM, OUTPUT);
+    if (p.z < 140 || p.z > 820) return false;
+    xs[i] = p.x;
+    ys[i] = p.y;
+    delay(2);
+  }
+  if (abs(xs[0] - xs[2]) > 25 || abs(ys[0] - ys[2]) > 25) return false;
+  outX = constrain(map((xs[0] + xs[1] + xs[2]) / 3, TS_MAXX, TS_MINX, 0, 240), 0, 239);
+  outY = constrain(map((ys[0] + ys[1] + ys[2]) / 3, TS_MAXY, TS_MINY, 0, 320), 0, 319);
+  return true;
+}
+
+void drawTopBar(const char* title, uint16_t barColor, bool showHome) {
+  tft.fillRect(0, 0, 240, 26, barColor);
+  tft.setTextColor(BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(8, 5);
+  tft.print(title);
+  if (showHome) {
+    tft.fillRect(178, 2, 60, 22, RED);
+    tft.setTextColor(WHITE);
+    tft.setCursor(184, 6);
+    tft.print(F("HOME"));
+  }
+}
+
+const uint16_t appColors[4] = {0x0410, PURPLE, 0x8200, GRAY};
+const char* const appNames[4] = {"SNAKE", "SKETCH", "CALC", "MATRIX"};
+const char* const appSubs[4]  = {"Cyber Arcade", "Touch Draw", "Calculator", "Cyber Rain"};
+
+void openHome() {
+  currentApp = 0;
+  tft.fillScreen(BLACK);
+  drawTopBar("POCKET OS LITE", CYAN, false);
+
+  for (uint8_t i = 0; i < 4; i++) {
+    int x = (i & 1) ? 126 : 12;
+    int y = 48 + (i >> 1) * 108;
+    tft.fillRoundRect(x, y, 102, 92, 8, appColors[i]);
+    tft.drawRoundRect(x, y, 102, 92, 8, WHITE);
+    tft.setTextColor(WHITE); tft.setTextSize(2);
+    tft.setCursor(x + 12, y + 26); tft.print(appNames[i]);
+    tft.setTextSize(1);
+    tft.setCursor(x + 12, y + 56); tft.print(appSubs[i]);
+  }
+  tft.setTextColor(GREEN); tft.setTextSize(1);
+  tft.setCursor(38, 302);
+  tft.print(F("CYBERDECK READY // TAP APP"));
+}
+
+// ==========================================
+// 1: SNAKE
+// ==========================================
+void openSnake() {
+  currentApp = 1;
+  snakeLen = 4; snakeDir = 1; snakeScore = 0; snakeOver = false;
+  for (uint8_t i = 0; i < snakeLen; i++) { snakeX[i] = 10 - i; snakeY[i] = 15; }
+  foodX = random(1, 23); foodY = random(4, 30);
+  tft.fillScreen(BLACK);
+  drawTopBar("SNAKE: 0", CYAN, true);
+  tft.fillRect(foodX * 10, foodY * 10, 9, 9, RED);
+}
+
+void updateSnake(int tx, int ty, bool touched) {
+  if (snakeOver) { if (touched) { delay(200); openSnake(); } return; }
+
+  if (touched && ty > 28) {
+    if (ty < 110 && snakeDir != 2) snakeDir = 0;
+    else if (ty > 230 && snakeDir != 0) snakeDir = 2;
+    else if (tx < 120 && snakeDir != 1) snakeDir = 3;
+    else if (tx >= 120 && snakeDir != 3) snakeDir = 1;
+  }
+
+  if (millis() - lastTick < 130) return;
+  lastTick = millis();
+
+  tft.fillRect(snakeX[snakeLen - 1] * 10, snakeY[snakeLen - 1] * 10, 9, 9, BLACK);
+  for (uint8_t i = snakeLen - 1; i > 0; i--) { snakeX[i] = snakeX[i - 1]; snakeY[i] = snakeY[i - 1]; }
+
+  if (snakeDir == 0) snakeY[0]--;
+  else if (snakeDir == 1) snakeX[0]++;
+  else if (snakeDir == 2) snakeY[0]++;
+  else snakeX[0]--;
+
+  bool hitSelf = false;
+  for (uint8_t i = 1; i < snakeLen; i++)
+    if (snakeX[0] == snakeX[i] && snakeY[0] == snakeY[i]) hitSelf = true;
+
+  if (snakeX[0] >= 24 || snakeY[0] < 3 || snakeY[0] >= 32 || hitSelf) {
+    snakeOver = true;
+    tft.fillRoundRect(30, 120, 180, 75, 8, RED);
+    tft.setTextColor(WHITE); tft.setTextSize(2);
+    tft.setCursor(62, 136); tft.print(F("GAME OVER"));
+    tft.setTextSize(1);
+    tft.setCursor(56, 168); tft.print(F("Tap screen to retry"));
+    return;
+  }
+
+  if (snakeX[0] == foodX && snakeY[0] == foodY) {
+    if (snakeLen < 63) snakeLen++;
+    snakeScore += 10;
+    strcpy_P(txtBuf, PSTR("SNAKE: "));
+    itoa(snakeScore, txtBuf + 7, 10);
+    drawTopBar(txtBuf, CYAN, true);
+    foodX = random(1, 23); foodY = random(4, 30);
+    tft.fillRect(foodX * 10, foodY * 10, 9, 9, RED);
+  }
+  tft.fillRect(snakeX[0] * 10, snakeY[0] * 10, 9, 9, GREEN);
+}
+
+// ==========================================
+// 2: SKETCH
+// ==========================================
+void openSketch() {
+  currentApp = 2;
+  brushColor = CYAN;
+  tft.fillScreen(BLACK);
+  drawTopBar("SKETCH PAD", MAGENTA, true);
+  for (uint8_t i = 0; i < 5; i++)
+    tft.fillRect(4 + i * 46, 284, (i == 4) ? 48 : 42, 32, swatchCols[i]);
+  tft.setTextColor(WHITE); tft.setTextSize(1);
+  tft.setCursor(196, 296); tft.print(F("CLEAR"));
+}
+// ==========================================
+// 3: CALCULATOR
+// ==========================================
+const char calcKeys[4][4] = {
+  {'7', '8', '9', '/'},
+  {'4', '5', '6', '*'},
+  {'1', '2', '3', '-'},
+  {'C', '0', '=', '+'}
+};
+
+void drawCalcScreen() {
+  tft.fillRect(10, 34, 220, 42, NAVY);
+  tft.drawRect(10, 34, 220, 42, CYAN);
+  tft.setTextColor(WHITE); tft.setTextSize(3);
+  tft.setCursor(18, 44);
+  tft.print(calcDisp);
+}
+
+void openCalc() {
+  currentApp = 3;
+  strcpy(calcDisp, "0"); calcFirst = 0; calcOp = 0; calcNew = true;
+  tft.fillScreen(BLACK);
+  drawTopBar("CALCULATOR", YELLOW, true);
+  drawCalcScreen();
+
+  tft.setTextSize(2);
+  for (uint8_t r = 0; r < 4; r++) {
+    for (uint8_t c = 0; c < 4; c++) {
+      int x = 10 + c * 56, y = 86 + r * 56;
+      tft.fillRoundRect(x, y, 50, 50, 6, (c == 3) ? BLUE : (calcKeys[r][c] == 'C' ? RED : GRAY));
+      tft.setTextColor(WHITE);
+      tft.setCursor(x + 19, y + 18);
+      tft.print(calcKeys[r][c]);
+    }
+  }
+}
+
+void handleCalcTouch(int tx, int ty) {
+  if (ty < 86) return;
+  uint8_t r = (ty - 86) / 56, c = (tx - 10) / 56;
+  if (r > 3 || c > 3) return;
+
+  char k = calcKeys[r][c];
+  uint8_t len = strlen(calcDisp);
+  if (k >= '0' && k <= '9') {
+    if (calcNew || (len == 1 && calcDisp[0] == '0')) {
+      calcDisp[0] = k; calcDisp[1] = '\0'; calcNew = false;
+    } else if (len < 10) {
+      calcDisp[len] = k; calcDisp[len + 1] = '\0';
+    }
+  } else if (k == 'C') {
+    strcpy(calcDisp, "0"); calcFirst = 0; calcOp = 0; calcNew = true;
+  } else if (k == '+' || k == '-' || k == '*' || k == '/') {
+    calcFirst = atol(calcDisp);
+    calcOp = k;
+    calcNew = true;
+  } else if (k == '=' && calcOp != 0) {
+    long sec = atol(calcDisp), res = 0;
+    if (calcOp == '+') res = calcFirst + sec;
+    else if (calcOp == '-') res = calcFirst - sec;
+    else if (calcOp == '*') res = calcFirst * sec;
+    else if (calcOp == '/' && sec != 0) res = calcFirst / sec;
+    ltoa(res, calcDisp, 10);
+    calcOp = 0; calcNew = true;
+  }
+  drawCalcScreen();
+}
+
+// ==========================================
+// 4: MATRIX
+// ==========================================
+void openMatrix() {
+  currentApp = 4;
+  tft.fillScreen(BLACK);
+  drawTopBar("MATRIX MODE", GREEN, true);
+  for (uint8_t i = 0; i < 24; i++) dropY[i] = random(15, 155);
+}
+
+void updateMatrix() {
+  if (millis() - lastTick < 45) return;
+  lastTick = millis();
+  tft.setTextSize(1);
+  for (uint8_t col = 0; col < 24; col++) {
+    int x = col * 10 + 2;
+    tft.setTextColor(DARKGRN);
+    tft.setCursor(x, dropY[col] * 2);
+    tft.print((char)random(33, 126));
+
+    dropY[col] += 5;
+    if (dropY[col] > 156) {
+      tft.fillRect(x, 28, 8, 290, BLACK);
+      dropY[col] = random(14, 40);
+    }
+    tft.setTextColor(WHITE);
+    tft.setCursor(x, dropY[col] * 2);
+    tft.print((char)random(33, 126));
+  }
+}
+
+// ==========================================
+// SETUP & LOOP
+// ==========================================
+void setup() {
+  uint16_t ID = tft.readID();
+  if (ID == 0xD3D3) ID = 0x9481;
+  tft.begin(ID);
+  tft.setRotation(2);
+  randomSeed(analogRead(A5));
+  openHome();
+}
+
+void loop() {
+  int tx = 0, ty = 0;
+  bool touched = getCleanTouch(tx, ty);
+
+  if (touched && currentApp != 0 && ty < 26 && tx > 176) {
+    openHome(); delay(250); return;
+  }
+
+  switch (currentApp) {
+    case 0:
+      if (touched && ty >= 48 && ty <= 248) {
+        uint8_t row = (ty - 48) / 108;
+        if (row < 2) {
+          uint8_t idx = row * 2 + (tx >= 120 ? 1 : 0);
+          if (idx == 0) openSnake();
+          else if (idx == 1) openSketch();
+          else if (idx == 2) openCalc();
+          else openMatrix();
+          delay(250);
+        }
+      }
+      break;
+    case 1: updateSnake(tx, ty, touched); break;
+    case 2:
+      if (touched) {
+        if (ty > 32 && ty < 280) tft.fillCircle(tx, ty, 3, brushColor);
+        else if (ty >= 284) {
+          uint8_t idx = constrain((tx - 4) / 46, 0, 4);
+          if (idx < 4) brushColor = swatchCols[idx];
+          else tft.fillRect(0, 28, 240, 254, BLACK);
+          delay(200);
+        }
+      }
+      break;
+    case 3: if (touched) { handleCalcTouch(tx, ty); delay(220); } break;
+    case 4: updateMatrix(); break;
+  }
+}
